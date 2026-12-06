@@ -1,0 +1,94 @@
+name: Build AppVault APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: flutter create . --org com.appvault --platforms=android
+
+      - name: Install custom Android activity
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/appvault/appvault
+          cp android_overrides/MainActivity.kt android/app/src/main/kotlin/com/appvault/appvault/MainActivity.kt
+
+      - name: Configure Android permissions and minimum SDK
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          gradle_files = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts"),
+          ]
+          gradle = next((p for p in gradle_files if p.exists()), None)
+          if gradle is None:
+              raise SystemExit("Could not find android/app/build.gradle or build.gradle.kts")
+
+          content = gradle.read_text()
+          content = content.replace("minSdk = flutter.minSdkVersion", "minSdk = 23")
+          content = content.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 23")
+          gradle.write_text(content)
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
+          for permission in (
+              "android.permission.USE_BIOMETRIC",
+              "android.permission.REQUEST_INSTALL_PACKAGES",
+          ):
+              tag = f'<uses-permission android:name="{permission}"/>'
+              if permission not in content:
+                  content = content.replace("<application", tag + "\n    <application", 1)
+
+          if "android:allowBackup=" not in content:
+              content = content.replace("<application", '<application android:allowBackup="false"', 1)
+
+          manifest.write_text(content)
+          PY
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Build release APK
+        run: |
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL=https://bjyjyohidgvukimxkwee.supabase.co \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_yg1jweNSE4L-82uisXSHTw_Ua62AsWX
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppVault-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
